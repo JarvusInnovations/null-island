@@ -137,6 +137,17 @@ jobs:
             curl -fsSL -o "$JAR" \
               "https://github.com/MobilityData/gtfs-validator/releases/download/v$VERSION/gtfs-validator-$VERSION-cli.jar"
           fi
+      - name: Throwaway, give the agency an invalid time zone
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          src = "dist/gtfs/schedule.zip"
+          files = {i.filename: zipfile.ZipFile(src).read(i.filename) for i in zipfile.ZipFile(src).infolist()}
+          files["agency.txt"] = files["agency.txt"].replace(b"Etc/UTC", b"Mars/Olympus_Mons")
+          with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+              for name, data in files.items():
+                  z.writestr(name, data)
+          PY
       - name: Run the validator and the gate
         env:
           GTFS_VALIDATOR_JAR: ${{ steps.pin.outputs.jar }}
