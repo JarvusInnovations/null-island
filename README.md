@@ -8,7 +8,7 @@ It exists so transit data tools can be built, tested and demonstrated against a 
 
 ## Status
 
-Just started. Nothing is published yet: no feed, no service, no map viewer. The seed world is in [`world/`](world/) and the design is written down as [specs](specs/README.md), with the work ahead in [plans](plans/README.md). Station, line and place names are provisional.
+Just started. Nothing is published yet: no feed, no service, no map viewer. The seed world is in [`world/`](world/) and the design is written down as [specs](specs/NO-SUCH-FILE.md), with the work ahead in [plans](plans/README.md). Station, line and place names are provisional.
 
 ## The seed network
 
