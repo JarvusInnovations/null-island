@@ -2,6 +2,7 @@ id = "bus-0042"
 lat = -0.01272
 lon = -0.01888
 name = "Shore Road at Bridgehead (2)"
+shelter = "yes"
 
 [tags]
 bus = "yes"
