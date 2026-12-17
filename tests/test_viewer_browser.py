@@ -85,10 +85,12 @@ def browser():
 class Page:
     """One page load, with its console errors and every URL it requested."""
 
-    def __init__(self, browser, url, width=1024, height=700, limits=None, **options):
+    def __init__(self, browser, url, width=1024, height=700, limits=None, loaded=None, **options):
         self.page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1, **options)
         if limits:
             self.page.add_init_script(f"window.__viewerLimits = {json.dumps(limits)};")
+        if loaded:
+            self.load_at(loaded)
         self.errors, self.requests = [], []
         self.page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
@@ -98,6 +100,29 @@ class Page:
         self.page.goto(url)
         self.page.wait_for_function("window.__viewer && (window.__viewer.ready || window.__viewer.errors.length)",
                                     timeout=120000)
+
+    def load_at(self, loaded):
+        """Open the page as if the real time were `loaded`, an ISO instant, from where the page's clock runs on.
+
+        Only the page's clock is moved. Each feed read is sent on to the service with its `from` moved back to the
+        service's own real time, and a read with no `at` gets `at` set to its `from`, so the service answers the
+        simulated moment the page asked for, at the same speed.
+        """
+        from urllib.parse import parse_qsl, urlencode, urlsplit
+        fake = datetime.fromisoformat(loaded.replace("Z", "+00:00"))
+        self.page.clock.set_system_time(fake)
+        offset = time.time() - fake.timestamp()
+
+        def shift(route):
+            u = urlsplit(route.request.url)
+            q = dict(parse_qsl(u.query, keep_blank_values=True))
+            if "from" in q:
+                frm = datetime.fromisoformat(q["from"].replace("Z", "+00:00")).timestamp()
+                q.setdefault("at", q["from"])
+                q["from"] = datetime.fromtimestamp(frm + offset, timezone.utc).isoformat().replace("+00:00", "Z")
+            route.continue_(url=u._replace(query=urlencode(q)).geturl())
+
+        self.page.route("**/gtfs-rt/**", shift)
 
     def updates(self, n):
         self.page.wait_for_function(f"window.__viewer.updates >= {n} || window.__viewer.errors.length",
@@ -3375,13 +3400,13 @@ def test_the_landing_note_says_where_the_clock_starts_and_covers_nothing(base, b
         p.updates(1)
         p.page.wait_for_function(NOTE_SHOWN, timeout=120000)
         text = p.js("document.getElementById('landing-text').textContent")
-        m = re.fullmatch(r"Starting from (\d\d):(\d\d) island time @ 60x", text)
+        m = re.fullmatch(NOTE_WORDS, text)
         assert m, text
         # The drawn time when it showed, in island time, which is the clock's UTC: within a few simulated minutes of
         # the clock now, which runs on at 60 times.
         clock = p.js("document.getElementById('clock').textContent")
         hh, mm = re.search(r" (\d\d):(\d\d):\d\d UTC$", clock).groups()
-        assert (int(hh) * 60 + int(mm) - int(m[1]) * 60 - int(m[2])) % 1440 <= 5, (text, clock)
+        assert (int(hh) * 60 + int(mm) - note_minutes(m)) % 1440 <= 5, (text, clock)
         assert p.js("document.getElementById('landing-note').getAttribute('role')") == "status"
         assert p.js("document.getElementById('landing-close').getAttribute('aria-label')") == "Close this note"
         assert not p.js("document.getElementById('landing-note').contains(document.activeElement)"), "it took the focus"
@@ -3389,6 +3414,43 @@ def test_the_landing_note_says_where_the_clock_starts_and_covers_nothing(base, b
         assert 0 <= note[0] and note[2] <= width and 0 <= note[1] and note[3] <= 800
         for other in ["#clock", "#alerts-toggle", ".maplibregl-ctrl-top-right", "#note", "#panel"]:
             assert not overlaps(note, rect(p, other)), other
+        p.clean(base)
+    finally:
+        p.close()
+
+
+# The note's time on a 12-hour clock, written from the UTC hour and minute, never the visitor's locale: the hour with
+# no leading zero, two digits of minutes, a space and a lowercase am or pm.
+NOTE_WORDS = r"Starting from (1[0-2]|[1-9]):([0-5]\d) (am|pm) island time @ 60x"
+
+
+def note_minutes(m):
+    """The minute of the day a match of NOTE_WORDS names."""
+    return (int(m[1]) % 12 + (12 if m[3] == "pm" else 0)) * 60 + int(m[2])
+
+
+# Each landing opens at a fixed real time on the hour. At 60 times the clock runs a simulated minute each real
+# second, so the note, which shows when the clock first runs, names a minute in that same hour.
+@pytest.mark.parametrize("loaded, hour, half", [
+    ("2027-03-01T00:00:00Z", "12", "am"),   # just after midnight
+    ("2027-03-01T12:00:00Z", "12", "pm"),   # just after noon
+    ("2027-03-01T09:00:00Z", "9", "am"),    # one digit, no leading zero
+    ("2027-03-01T22:00:00Z", "10", "pm"),   # two digits in the afternoon
+])
+def test_the_landing_note_reads_its_time_on_a_12_hour_clock(base, browser, loaded, hour, half):
+    p = Page(browser, f"{base}/", limits={"note": 60000}, loaded=loaded)
+    try:
+        p.updates(1)
+        p.page.wait_for_function(NOTE_SHOWN, timeout=120000)
+        text = p.js("document.getElementById('landing-text').textContent")
+        m = re.fullmatch(NOTE_WORDS, text)
+        assert m and m[1] == hour and m[3] == half, text
+        assert note_minutes(m) // 60 == int(loaded[11:13]), text
+        # The clock keeps 24-hour UTC, and the note names the drawn time it showed at, a few simulated minutes back.
+        clock = p.js("document.getElementById('clock').textContent")
+        assert clock.startswith("Mon 2027-03-01 "), clock
+        hh, mm = re.search(r" (\d\d):(\d\d):\d\d UTC$", clock).groups()
+        assert (int(hh) * 60 + int(mm) - note_minutes(m)) % 1440 <= 5, (text, clock)
         p.clean(base)
     finally:
         p.close()
