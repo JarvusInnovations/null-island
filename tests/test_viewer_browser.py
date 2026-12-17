@@ -85,12 +85,14 @@ def browser():
 class Page:
     """One page load, with its console errors and every URL it requested."""
 
-    def __init__(self, browser, url, width=1024, height=700, limits=None, loaded=None, **options):
+    def __init__(self, browser, url, width=1024, height=700, limits=None, loaded=None, routes=(), **options):
         self.page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1, **options)
         if limits:
             self.page.add_init_script(f"window.__viewerLimits = {json.dumps(limits)};")
         if loaded:
             self.load_at(loaded)
+        for pattern, handler in routes:   # after load_at, so each runs first and falls back to it
+            self.page.route(pattern, handler)
         self.errors, self.requests = [], []
         self.page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
@@ -3402,11 +3404,12 @@ def test_the_landing_note_says_where_the_clock_starts_and_covers_nothing(base, b
         text = p.js("document.getElementById('landing-text').textContent")
         m = re.fullmatch(NOTE_WORDS, text)
         assert m, text
-        # The drawn time when it showed, in island time, which is the clock's UTC: within a few simulated minutes of
-        # the clock now, which runs on at 60 times.
+        # The moment the landing started from, its `from`, to the minute, in island time, which is the clock's UTC;
+        # the clock, which runs on at 60 times, is at or past it.
+        assert note_minutes(m) == start_minutes(p), (text, start_minutes(p))
         clock = p.js("document.getElementById('clock').textContent")
         hh, mm = re.search(r" (\d\d):(\d\d):\d\d UTC$", clock).groups()
-        assert (int(hh) * 60 + int(mm) - note_minutes(m)) % 1440 <= 5, (text, clock)
+        assert (int(hh) * 60 + int(mm) - note_minutes(m)) % 1440 <= 120, (text, clock)
         assert p.js("document.getElementById('landing-note').getAttribute('role')") == "status"
         assert p.js("document.getElementById('landing-close').getAttribute('aria-label')") == "Close this note"
         assert not p.js("document.getElementById('landing-note').contains(document.activeElement)"), "it took the focus"
@@ -3429,28 +3432,54 @@ def note_minutes(m):
     return (int(m[1]) % 12 + (12 if m[3] == "pm" else 0)) * 60 + int(m[2])
 
 
-# Each landing opens at a fixed real time on the hour. At 60 times the clock runs a simulated minute each real
-# second, so the note, which shows when the clock first runs, names a minute in that same hour.
-@pytest.mark.parametrize("loaded, hour, half", [
-    ("2027-03-01T00:00:00Z", "12", "am"),   # just after midnight
-    ("2027-03-01T12:00:00Z", "12", "pm"),   # just after noon
-    ("2027-03-01T09:00:00Z", "9", "am"),    # one digit, no leading zero
-    ("2027-03-01T22:00:00Z", "10", "pm"),   # two digits in the afternoon
+def start_minutes(p):
+    """The minute of the day of the landing's `from`, as its first feed read gives it."""
+    frm = query_of(positions_reads(p)[0])["from"]
+    return int(frm[11:13]) * 60 + int(frm[14:16])
+
+
+# Each landing opens at a fixed real time, early in its minute, and the note names that minute exactly, while the
+# clock keeps 24-hour UTC.
+@pytest.mark.parametrize("loaded, words", [
+    ("2027-03-01T00:05:00Z", "12:05 am"),   # just after midnight
+    ("2027-03-01T12:05:00Z", "12:05 pm"),   # just after noon
+    ("2027-03-01T09:50:00Z", "9:50 am"),    # one digit, no leading zero
+    ("2027-03-01T22:15:00Z", "10:15 pm"),   # two digits in the afternoon
 ])
-def test_the_landing_note_reads_its_time_on_a_12_hour_clock(base, browser, loaded, hour, half):
+def test_the_landing_note_reads_its_time_on_a_12_hour_clock(base, browser, loaded, words):
     p = Page(browser, f"{base}/", limits={"note": 60000}, loaded=loaded)
     try:
         p.updates(1)
         p.page.wait_for_function(NOTE_SHOWN, timeout=120000)
         text = p.js("document.getElementById('landing-text').textContent")
-        m = re.fullmatch(NOTE_WORDS, text)
-        assert m and m[1] == hour and m[3] == half, text
-        assert note_minutes(m) // 60 == int(loaded[11:13]), text
-        # The clock keeps 24-hour UTC, and the note names the drawn time it showed at, a few simulated minutes back.
+        assert text == f"Starting from {words} island time @ 60x", text
+        assert note_minutes(re.fullmatch(NOTE_WORDS, text)) == start_minutes(p), text
         clock = p.js("document.getElementById('clock').textContent")
-        assert clock.startswith("Mon 2027-03-01 "), clock
-        hh, mm = re.search(r" (\d\d):(\d\d):\d\d UTC$", clock).groups()
-        assert (int(hh) * 60 + int(mm) - note_minutes(m)) % 1440 <= 5, (text, clock)
+        assert re.fullmatch(r"Mon 2027-03-01 \d\d:\d\d:\d\d UTC", clock), clock
+        p.clean(base)
+    finally:
+        p.close()
+
+
+# A slow first load: the first positions read is held 15 real seconds, so when the clock first runs it is already a
+# quarter of a simulated hour past the start, and the note still names the start.
+def test_the_landing_note_names_the_start_after_the_clock_has_run_on(base, browser):
+    held = []
+
+    def hold_first(route):
+        if not held:
+            held.append(route.request.url)
+            time.sleep(15)
+        route.fallback()
+
+    p = Page(browser, f"{base}/", limits={"note": 60000, "poll": 60000}, loaded="2027-03-01T21:50:10Z",
+             routes=[("**/gtfs-rt/vehicle-positions*", hold_first)])
+    try:
+        p.updates(1)
+        p.page.wait_for_function(NOTE_SHOWN, timeout=120000)
+        clock = p.js("document.getElementById('clock').textContent")
+        assert held and clock >= "Mon 2027-03-01 22:00", clock
+        assert p.js("document.getElementById('landing-text').textContent") == "Starting from 9:50 pm island time @ 60x"
         p.clean(base)
     finally:
         p.close()
