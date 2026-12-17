@@ -3035,16 +3035,23 @@ function checkRunning(state, t) {
   if (!running || T.want !== null) return;
   window.__viewer.running = true;
   showLoading(null);
-  if (LANDING && T.playing && T.speed === 60) showLandingNote(t);
+  if (LANDING && T.playing && T.speed === 60) showLandingNote();
 }
 
-// The landing note (specs/screens/map-viewer.md#the-landing-note): where a landing at 60 times starts, and a way to
-// the real time. Shown once, never focused, closed by its buttons, Escape, or its time, which does not run while the
-// pointer is over it or the focus is inside it. One timer, four ticks a second while it shows; nothing in the frame.
-function showLandingNote(t) {
+// Island time to the minute on a 12-hour clock, by hand from the UTC hour and minute, never the visitor's locale:
+// 00:05 is `12:05 am`, 09:50 `9:50 am`, 12:05 `12:05 pm`, 21:50 `9:50 pm` (specs/screens/map-viewer.md#the-landing-note).
+function twelveHour(t) {
+  const d = new Date(Math.floor(t) * 1000), h = d.getUTCHours();
+  return `${h % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+}
+
+// The landing note (specs/screens/map-viewer.md#the-landing-note): the moment a landing at 60 times started from, its
+// `from`, however far the clock has run before the note shows, and a way to the real time. Shown once, never focused,
+// closed by its buttons, Escape, or its time, which does not run while the pointer is over it or the focus is inside
+// it. One timer, four ticks a second while it shows; nothing in the frame.
+function showLandingNote() {
   const note = $('landing-note');
-  const at = new Date(Math.floor(t) * 1000).toISOString().slice(11, 16);
-  $('landing-text').textContent = `Starting from ${at} island time @ ${T.speed}x`;
+  $('landing-text').textContent = `Starting from ${twelveHour(LOADED_AT.getTime() / 1000)} island time @ ${T.speed}x`;
   let left = LIMITS.note, last = performance.now(), timer = null;
   const close = () => {
     clearInterval(timer);
