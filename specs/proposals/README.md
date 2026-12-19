@@ -8,3 +8,4 @@ When the owner accepts a proposal, its rules move into the specs in the pull req
 | Proposal | Status | Now in |
 |---|---|---|
 | [A traffic profile for buses](traffic-profile.md) | Accepted 2026-12-13 | [traffic.md](../behaviors/traffic.md), [streets.md](../world/streets.md) |
+| [Data faults](data-faults.md) | Tabled 2026-12-16 | |
